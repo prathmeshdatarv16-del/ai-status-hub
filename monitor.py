@@ -423,9 +423,13 @@ def _parse_grok_feed(feed_raw: Optional[bytes]) -> tuple[List[Dict[str, Any]], O
     except ET.ParseError:
         return [], None, False
 
-    channel_updated = _parse_rfc_datetime((root.findtext(".//lastBuildDate") or "").strip())
+    channel = root.find("channel") if root.tag == "rss" else None
+    if channel is None:
+        return [], None, False
+
+    channel_updated = _parse_rfc_datetime((channel.findtext("lastBuildDate") or "").strip())
     incidents = []
-    for item in root.findall(".//item"):
+    for item in channel.findall("item"):
         title = (item.findtext("title") or "").strip()
         desc = html.unescape((item.findtext("description") or "").strip())
         link = (item.findtext("link") or "").strip() or None
@@ -478,17 +482,13 @@ def parse_grok_service(
         lowered = page_text.lower()
         if "all systems operational" in lowered or "all systems are operational" in lowered:
             overall_level = "ok"
-        elif "major outage" in lowered or ("incident" in lowered and "maintenance" not in lowered):
+        elif any(text in lowered for text in ("major outage", "service disruption", "service outage")):
             overall_level = "critical"
-        else:
+        elif any(text in lowered for text in ("degraded performance", "partial outage", "partial degradation")):
             overall_level = "warn"
-        status_match = parse_json_like_field(page_text)
-        if status_match and overall_level != "ok":
-            m = status_match.lower()
-            if "operational" in m:
-                overall_level = "ok"
-            elif "major" in m or "outage" in m:
-                overall_level = "critical"
+        else:
+            # An unavailable or unrecognized source is not a provider outage.
+            overall_level = "unknown"
 
     updated = feed_updated
     if not updated:
@@ -497,18 +497,29 @@ def parse_grok_service(
         updated = sample_time
 
     latest = incidents[0] if incidents else None
+    overall_status = {
+        "ok": "operational",
+        "warn": "degraded_performance",
+        "critical": "major_outage",
+        "unknown": "error",
+    }[overall_level]
+
+    confidence = 0.9 if incidents else (0.85 if feed_ok else 0.45)
+    if overall_level == "unknown":
+        confidence = 0.3
 
     return CheckResult(
         service=config.name,
         time=utciso(sample_time),
-        overall_status="operational" if overall_level == "ok" else ("degraded_performance" if overall_level == "warn" else "major_outage"),
+        overall_status=overall_status,
         components=[{"name": "xAI System", "status": overall_level}],
         active_incidents=incidents,
         raw_score=score_from_level(overall_level),
-        confidence=0.9 if incidents else (0.85 if feed_ok else 0.45),
+        confidence=confidence,
         updated_at=updated.isoformat().replace("+00:00", "Z") if isinstance(updated, datetime) else utciso(sample_time),
         source_url=config.source_url,
         level=overall_level,
+        error="No usable Grok RSS or status page signal" if overall_level == "unknown" else None,
         latest_incident_link=latest.get("link") if isinstance(latest, dict) else None,
     )
 
