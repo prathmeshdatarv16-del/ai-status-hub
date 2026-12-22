@@ -576,6 +576,51 @@ class MonitorParserTests(unittest.TestCase):
                     self.assertFalse(db_path.exists(), f"DB file should not be created for invalid --day {bad_day!r}")
                     gen.assert_not_called()
 
+    def test_run_once_renders_snapshot_from_requested_output_directory(self) -> None:
+        from unittest import mock
+        import monitor
+
+        for stale_default in (False, True):
+            with self.subTest(stale_default=stale_default), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "custom-output"
+                public = root / "public"
+                default = root / "default-output"
+                reports = root / "reports"
+                config = root / "services.json"
+                config.write_text(json.dumps({"services": [{
+                    "name": "Gemini", "kind": "statuspage",
+                    "summary_url": "https://example.com/status"
+                }]}), encoding="utf-8")
+                result = self.sample_result()
+                if stale_default:
+                    stale = self.sample_result()
+                    stale.service = "Stale provider"
+                    write_last_run(default, [stale], [])
+                    stale_bytes = (default / "last_run.json").read_bytes()
+                store = Store(root / "monitor.db")
+                try:
+                    with (
+                        mock.patch("monitor.collect_service", return_value=result),
+                        mock.patch("monitor.utcnow", return_value=SAMPLE_TIME),
+                        mock.patch("monitor.DEFAULT_OUTPUT_DIR", default),
+                        mock.patch("monitor.DEFAULT_REPORT_DIR", reports),
+                    ):
+                        monitor.run_once(store, config, output, public)
+                finally:
+                    store.close()
+
+                snapshot = json.loads((output / "last_run.json").read_text(encoding="utf-8"))
+                self.assertEqual(snapshot["services"][0]["service"], "Gemini")
+                self.assertTrue((output / "events.ndjson").is_file())
+                self.assertTrue((public / "index.html").is_file())
+                self.assertEqual(json.loads((public / "last_run.json").read_text(encoding="utf-8")), snapshot)
+                self.assertIn("<h2>Gemini</h2>", (public / "index.html").read_text(encoding="utf-8"))
+                if stale_default:
+                    self.assertEqual((default / "last_run.json").read_bytes(), stale_bytes)
+                else:
+                    self.assertFalse(default.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
