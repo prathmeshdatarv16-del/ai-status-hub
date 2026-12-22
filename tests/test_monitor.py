@@ -134,6 +134,68 @@ class MonitorParserTests(unittest.TestCase):
         self.assertEqual(result.level, "ok")
         self.assertEqual(result.active_incidents, [])
 
+    def test_grok_unusable_sources_are_unknown(self) -> None:
+        cases = [
+            (None, None),
+            (b"<html><title>Attention Required! | Cloudflare</title></html>", b"not XML"),
+            (None, b"<html><body>Access denied</body></html>"),
+            (None, b"<rss/>"),
+            (b"<html><body>Incident history</body></html>", None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "monitor.db")
+            try:
+                for page, feed in cases:
+                    with self.subTest(page=page, feed=feed):
+                        result = parse_grok_service(page, feed, service("Grok", "grok"), SAMPLE_TIME)
+                        self.assertEqual(result.level, "unknown")
+                        self.assertEqual(result.overall_status, "error")
+                        self.assertEqual(result.raw_score, 50)
+                        self.assertEqual(result.confidence, 0.3)
+                        self.assertEqual(result.active_incidents, [])
+                        self.assertTrue(result.error)
+                        self.assertEqual(evaluate_transition(store, result), [])
+                self.assertFalse(store.get_state("Grok")["alert_active"])
+            finally:
+                store.close()
+
+    def test_grok_usable_sources_preserve_status_signals(self) -> None:
+        active_feed = b"""<rss version="2.0"><channel><item>
+          <title>API major outage</title><category>investigating</category>
+        </item></channel></rss>"""
+        warn_feed = b"""<rss version="2.0"><channel><item>
+          <title>API incident</title><category>investigating</category>
+        </item></channel></rss>"""
+        cases = [
+            (None, b'<rss version="2.0"><channel/></rss>', "ok"),
+            (b"<html>Major outage</html>", b'<rss version="2.0"><channel/></rss>', "ok"),
+            (b"<html>All systems operational</html>", active_feed, "critical"),
+            (None, warn_feed, "warn"),
+            (b"<html>All systems are operational</html>", b"invalid", "ok"),
+            (b"<html>Major outage</html>", None, "critical"),
+            (b"<html>Degraded performance</html>", None, "warn"),
+            (b"<html>Partial outage</html>", None, "warn"),
+        ]
+        for page, feed, expected in cases:
+            with self.subTest(page=page, feed=feed):
+                result = parse_grok_service(page, feed, service("Grok", "grok"), SAMPLE_TIME)
+                self.assertEqual(result.level, expected)
+                self.assertIsNone(result.error)
+
+    def test_grok_collect_service_when_both_fetches_fail(self) -> None:
+        from unittest import mock
+        import monitor
+
+        config = service("Grok", "grok")
+        config.feed_url = "https://example.com/feed.xml"
+        with mock.patch("monitor.fetch_with_retry", side_effect=RuntimeError("unavailable")) as fetch:
+            result = monitor.collect_service(config)
+
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(result.level, "unknown")
+        self.assertEqual(result.overall_status, "error")
+        self.assertTrue(result.error)
+
     def test_aws_utf16_current_event_uses_event_timestamp_and_status_level(self) -> None:
         recent_timestamp = int(SAMPLE_TIME.timestamp()) - 86400
         payload = [
