@@ -1963,7 +1963,7 @@ def run_once(store: Store, config_path: Path, output_dir: Path, public_dir: Path
     write_last_run(output_dir, results, alerts)
     append_events_ndjson(output_dir, results, alerts, run_id_map)
     generate_daily_report(store, DEFAULT_REPORT_DIR, utcnow())
-    render_public_page(DEFAULT_OUTPUT_DIR / "last_run.json", public_dir)
+    render_public_page(output_dir / "last_run.json", public_dir)
     store.prune(30)
     return {"schema_version": SCHEMA_VERSION, "generated_at": now, "services": [r.to_payload() for r in results], "alerts": alerts}
 
