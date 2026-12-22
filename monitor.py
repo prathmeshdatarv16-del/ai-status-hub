@@ -1301,12 +1301,17 @@ def render_public_page(last_run_path: Path, public_dir: Path) -> None:
         sampled_at_zh = _display_time(item.get("time"), "zh")
 
         impacted_components = []
+        healthy_components = []
         for component in components:
             if not isinstance(component, dict):
                 continue
             component_status = str(component.get("status", "unknown"))
-            if level_from_indicator(component_status) != "ok" or level in {"warn", "critical"}:
-                impacted_components.append(f"{str(component.get('name', 'Component'))} {component_status}")
+            component_label = f"{str(component.get('name', 'Component'))} {component_status}"
+            if level_from_indicator(component_status) != "ok":
+                impacted_components.append(component_label)
+            elif level in {"warn", "critical"}:
+                healthy_components.append(component_label)
+        impacted_components.extend(healthy_components)
         component_text_en = ", ".join(impacted_components[:4]) if impacted_components else "No affected component reported"
         component_text_zh = ", ".join(impacted_components[:4]) if impacted_components else "官方源未报告受影响组件"
         if len(impacted_components) > 4:

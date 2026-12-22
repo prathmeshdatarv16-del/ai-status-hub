@@ -214,6 +214,46 @@ class MonitorParserTests(unittest.TestCase):
             for name in ["robots.txt", "sitemap.xml", "favicon.svg", "status.svg", "og.svg", "last_run.json", "schema/last_run.schema.json"]:
                 self.assertTrue((public_dir / name).exists(), name)
 
+    def test_public_render_prioritizes_affected_components(self) -> None:
+        for level, status in [
+            ("warn", "degraded_performance"),
+            ("critical", "major_outage"),
+            ("ok", "operational"),
+        ]:
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                result = self.sample_result()
+                result.level = level
+                result.overall_status = status
+                result.components = [
+                    {"name": f"Healthy {i}", "status": "operational"} for i in range(1, 5)
+                ] + [
+                    {"name": "Payments", "status": status},
+                    {"name": "Checkout", "status": status},
+                ]
+                write_last_run(root / "output", [result], [])
+                snapshot = root / "output" / "last_run.json"
+                public_dir = root / "public"
+                render_public_page(snapshot, public_dir)
+
+                page = (public_dir / "index.html").read_text(encoding="utf-8")
+                if level == "ok":
+                    en = "No affected component reported"
+                    zh = "官方源未报告受影响组件"
+                else:
+                    visible = (
+                        f"Payments {status}, Checkout {status}, "
+                        "Healthy 1 operational, Healthy 2 operational"
+                    )
+                    en = f"{visible}, plus 2 more"
+                    zh = f"{visible}，另外 2 项"
+                self.assertIn(f'data-i18n-en="{en}" data-i18n-zh="{zh}"', page)
+                self.assertIn(f'class="service-card {level}"', page)
+                self.assertEqual(
+                    json.loads((public_dir / "last_run.json").read_text(encoding="utf-8")),
+                    json.loads(snapshot.read_text(encoding="utf-8")),
+                )
+
     def test_aws_filters_out_stale_events(self) -> None:
         old_timestamp = "1703980800"
         payload = [
